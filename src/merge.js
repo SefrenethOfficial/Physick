@@ -13,6 +13,15 @@ function matKey(m) {
     m.transparent, m.opacity, m.flatShading, m.side].join('|');
 }
 
+// A surface with no glow of its own can carry its colour on its corners instead of in its material. Then every
+// such surface in a tile, whatever its paint, is one mesh: a street of forty colours is one draw call, not forty.
+const black = (c) => !c || (c.r === 0 && c.g === 0 && c.b === 0);
+const bakes = (m) => black(m.emissive) && !m.emissiveMap && !m.vertexColors && !m.userData.keepColor;
+function bakeKey(m) {
+  return ['VC', m.type, m.map?.source?.uuid ?? '-', m.map ? `${m.map.repeat.x},${m.map.repeat.y}` : '', m.normalMap?.source?.uuid ?? '-', m.roughnessMap?.source?.uuid ?? '-',
+    Math.round(m.roughness * 5), Math.round(m.metalness * 4), m.flatShading, m.side, m.alphaTest].join('|');
+}
+
 // every merged chunk, so the game can skip the ones lost in the haze
 export const MERGED = [];
 
@@ -43,8 +52,14 @@ export function mergeStatic(group, tile = 200) {
           sub.setAttribute(name, new THREE.BufferAttribute(a.array.slice(part.start * a.itemSize, (part.start + part.count) * a.itemSize), a.itemSize));
         }
       } else sub.clearGroups();
-      const key = `${matKey(part.mat)}#${o.castShadow ? 1 : 0}#${cell}`;
-      if (!buckets.has(key)) buckets.set(key, { mat: part.mat, cast: o.castShadow, geos: [] });
+      const bake = bakes(part.mat);
+      if (bake) { // paint the corners
+        const n = sub.attributes.position.count, c = part.mat.color, col = new Uint16Array(n * 3), r = Math.round(c.r * 65535), gg = Math.round(c.g * 65535), b = Math.round(c.b * 65535);
+        for (let i = 0; i < n; i++) { col[i * 3] = r; col[i * 3 + 1] = gg; col[i * 3 + 2] = b; }
+        sub.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+      }
+      const key = `${bake ? bakeKey(part.mat) : matKey(part.mat)}#${o.castShadow ? 1 : 0}#${cell}`;
+      if (!buckets.has(key)) buckets.set(key, { mat: part.mat, cast: o.castShadow, geos: [], bake });
       buckets.get(key).geos.push(sub);
     }
     victims.push(o);
@@ -54,9 +69,11 @@ export function mergeStatic(group, tile = 200) {
   const empties = [];
   group.traverse((o) => { if (o !== group && o.isGroup && o.children.length === 0) empties.push(o); });
   for (const e of empties) e.removeFromParent();
-  for (const { mat, cast, geos } of buckets.values()) {
+  for (const { mat: mat0, cast, geos, bake } of buckets.values()) {
     const merged = mergeGeometries(geos, false);
     if (!merged) continue;
+    let mat = mat0;
+    if (bake) { mat = mat0.clone(); mat.color.set(0xffffff); mat.vertexColors = true; mat.roughness = Math.round(mat0.roughness * 5) / 5; mat.metalness = Math.round(mat0.metalness * 4) / 4; }
     const m = new THREE.Mesh(merged, mat);
     m.castShadow = cast;
     m.receiveShadow = true;

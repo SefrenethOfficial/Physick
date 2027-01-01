@@ -332,16 +332,22 @@ export class Citizens extends Npcs {
     }
   }
 
-  update(dt) {
+  update(dt0) {
     const g = this.game;
     const onFoot = g.onShore && !g.flying && !g.boats?.active;
     const pt = g.shorePlayer.body.translation();
     const pp = new THREE.Vector3(pt.x, pt.y, pt.z);
     const wanted = g.police.wanted;
+    this.lodN = (this.lodN || 0) + 1;
 
     for (const npc of [...this.list]) {
       if (npc.hostage) continue; // moved by the player
       const t = npc.body.translation();
+      // Somebody a long way off, well out of sight, thinks a quarter as often, with the time added up: the
+      // town goes on living, at a quarter of the cost. (Each has their own turn, so they don't all think at once.)
+      npc.lodT = (npc.lodT || 0) + dt0;
+      if ((t.x - pp.x) ** 2 + (t.z - pp.z) ** 2 > 230 * 230 && ((this.lodN + (npc.lodK ??= (Math.random() * 4) | 0)) & 3)) continue;
+      const dt = Math.min(npc.lodT, 0.12); npc.lodT = 0;
       // thrown things
       const hits = this.sb.incoming(t, HALF, RAD);
       let worst = null;

@@ -37,6 +37,7 @@ import { Citizens } from './citizens.js';
 import { Police } from './police.js';
 import { ISLANDS, PIERS, nearestLandPoint, islandAt } from './world.js';
 import { mergeStatic, MERGED } from './merge.js';
+import { Perf, leanStep } from './perf.js';
 import { Traffic } from './traffic.js';
 import { Park } from './park.js';
 import { Hood } from './hood.js';
@@ -331,6 +332,9 @@ class Game {
     this.story = new Story(this);
     this.graphics = new Graphics(this);
     this.graphics.apply();
+    this.perf = new Perf(this);
+    this.perf.setup();
+    leanStep(this.world); leanStep(this.portWorld);
     this.renderer.setAnimationLoop((now) => { if (this.poolGame) { this.timer.update(); this.gamepads?.update(Math.min(this.timer.getDelta(), 0.1)); return; } if (this.graphics.shouldRender(now)) this.tick(); }); // (the world waits while you play pool)
     window.physick = this;
     if (this.net) { this.net.keyParked(); this.net.say(`Joined room ${this.net.room}${this.net.isHost ? ' (you\'re hosting the city)' : ''}. Press Enter to chat.`, '#7be08a'); }
@@ -1852,6 +1856,7 @@ class Game {
     if (this.hud.bigMapOpen) { this.bigMapT = (this.bigMapT || 0) - dt; if (this.bigMapT <= 0) { this.bigMapT = 0.15; this.drawBigMap(viewYaw); } }
 
     const cine = this.volcano?.cinema(dt, this.camera);
+    this.perf?.frame(dt);
     const r = this.renderer;
     r.autoClear = true;
     r.render(this.scene, this.camera);
