@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { MERGED } from './merge.js';
+import { MERGED, TILES, finishLayers } from './merge.js';
+import { Batcher } from './batch.js';
+
+// how far off a tile turns into its one plain mesh, and how small on screen a piece may get before it is dropped
+const LOD = { near: 260, medium: 380, far: 600, extreme: 1400 };
+const SMALL = { near: 1.2e-4, medium: 6e-5, far: 3e-5, extreme: 1.2e-5 };
 
 // Things that make a frame cheaper without changing what it looks like:
 //  - a light budget: however many lamps the world holds, only the few nearest the camera are really lit
@@ -30,9 +35,15 @@ export class Perf {
   // once the world has been built
   setup() {
     const g = this.g;
+    finishLayers();
     for (const grp of [g.ridgeback?.group, g.park?.group, g.scorch?.group, g.saltmarsh?.group, g.pelican?.group]) if (grp) this.chunkForests(grp);
     for (let i = 0; i < this.K; i++) { const L = new THREE.PointLight(0xffffff, 0, 10, 1.4); L.userData.pool = true; g.scene.add(L); this.pool.push(L); }
     this.scanLights();
+    // plain loose things go into batches (batch.js); what's left over is culled by distance one by one
+    this.batch = new Batcher(g.scene);
+    g.scene.updateMatrixWorld(true);
+    this.batch.scan(true);
+    g.scene.matrixWorldAutoUpdate = false; // (frame() works the matrices out itself, just before the batches are brought into step)
     const merged = new Set(MERGED);
     for (const c of g.scene.children) if (c.isGroup) this.detailFrom(c, merged);
   }
@@ -43,7 +54,7 @@ export class Perf {
   detailFrom(group, merged) {
     group.updateMatrixWorld(true);
     group.traverse((o) => {
-      if (!o.isMesh || o.isInstancedMesh || merged.has(o) || o.userData.noCull) return;
+      if (!o.isMesh || o.isInstancedMesh || merged.has(o) || o.userData.noCull || o.userData.bt) return;
       const m = Array.isArray(o.material) ? o.material[0] : o.material;
       if (!m || m.fog === false || m.depthTest === false || o.renderOrder < 0) return; // (sky things live a long way off on purpose)
       const geo = o.geometry; if (!geo.boundingSphere) geo.computeBoundingSphere();
@@ -122,19 +133,31 @@ export class Perf {
 
   frame(dt) {
     const g = this.g, cam = g.camera.position;
-    this.scanT -= dt; if (this.scanT <= 0) { this.scanT = 1; this.scanLights(); }
+    this.scanT -= dt; if (this.scanT <= 0) { this.scanT = 1; this.scanLights(); this.batch.scan(false); }
     this.lights(cam);
     this.cullT -= dt;
     if (this.cullT <= 0) {
       this.cullT = 0.3;
       const fog = (g.scene.fog?.far ?? 2400) + 50;
       for (const k of this.chunks) k.o.visible = Math.hypot(k.c.x - cam.x, k.c.z - cam.z) - k.r < fog;
+      // tiles of merged scenery: all their pieces close up, one plain mesh from far off, nothing at all in the haze
+      const vd = g.settings?.viewDist, L = LOD[vd] ?? LOD.far, small = SMALL[vd] ?? SMALL.far;
+      for (const t of TILES) {
+        const d = Math.hypot(t.c.x - cam.x, t.c.y - cam.y, t.c.z - cam.z) - t.r;
+        t.far = d > L * (t.far ? 0.93 : 1);
+        t.lod.visible = t.far && d < fog;
+      }
+      for (const m of MERGED) {
+        const b = m.geometry.boundingSphere, d = Math.max(1, Math.hypot(b.center.x - cam.x, b.center.y - cam.y, b.center.z - cam.z) - b.radius);
+        m.visible = d < fog && !m.userData.tile?.far && m.userData.area / (d * d) > small; // (a sign the size of a postage stamp at that range is not worth a draw call)
+      }
     }
     // a slice of the small things each frame, so the whole list is gone through about three times a second
     const D = this.detail, n = Math.min(D.length, Math.ceil(D.length / 20));
     for (let i = 0; i < n; i++) {
       const k = D[this.at++ % D.length], e = k.o.matrixWorld.elements, dx = e[12] - cam.x, dy = e[13] - cam.y, dz = e[14] - cam.z;
       const off = dx * dx + dy * dy + dz * dz > k.far2 * (k.off ? 0.92 : 1); // (a little slack, so one on the line doesn't flicker)
+      if (k.o.userData.bt) continue; // (taken into a batch since)
       if (off !== k.off) { k.off = off; k.o.layers.mask = off ? 0 : k.mask; }
     }
     // whatever is hidden at the top of the scene (people, cars and props far away, the ship over the horizon,
@@ -146,5 +169,7 @@ export class Perf {
       c.userData.mwSkip = skip;
       if (skip) c.updateMatrixWorld = NOOP; else { delete c.updateMatrixWorld; c.updateMatrixWorld(true); }
     }
+    g.scene.updateMatrixWorld();
+    this.batch.sync(cam);
   }
 }

@@ -1496,11 +1496,8 @@ class Game {
     for (const p of this.portSandbox.props) { const t = p.mesh.position; p.mesh.visible = p.store ? p.store.showStock : near(t.x, t.z, R * 0.8); }
     // the destroyer is a lot of little meshes: skip it when it's a speck on the horizon
     // whole chunks of scenery that are entirely inside the fog
+    // (perf.js sees to the merged scenery now: near pieces, far stand-ins, and nothing in the haze)
     const fog = this.scene.fog.far + 50;
-    for (const m of MERGED) {
-      const b = m.geometry.boundingSphere;
-      m.visible = Math.hypot(b.center.x - c.x, b.center.z - c.z) - b.radius < fog;
-    }
     const sp = this.frame.position;
     this.frame.visible = !this.onShore || this.flying || near(sp.x, sp.z, v.ship);    this.cullZones(c, fog);
   }
@@ -1687,8 +1684,9 @@ class Game {
       // the jets fly in world space; sub-stepped for stable flight at low frame rates
       this.jets.update(sub, alive ? k : new Set(), this.jetTrigger && alive);
       if (!this.onShore) this.shipPlayer.update(sub, keys);
-      this.npcs.update(sub);
-      this.citizens.update(sub);
+      // people think once a frame, not once a physics step: when the frame rate drops there are up to four
+      // steps a frame, and thinking four times over is exactly what a slow frame can't afford
+      if (i === 0) { this.npcs.update(dt); this.citizens.update(dt); }
       if (i === 0) this.traffic.update(dt);
       if (!this.onShore) this.health.checkImpacts();
       this.world.timestep = sub;
