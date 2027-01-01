@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MERGED, TILES, finishLayers } from './merge.js';
-import { Batcher } from './batch.js';
+import { Batcher, hide, show } from './batch.js';
 
 // how far off a tile turns into its one plain mesh, and how small on screen a piece may get before it is dropped
 const LOD = { near: 260, medium: 380, far: 600, extreme: 1400 };
@@ -54,7 +54,7 @@ export class Perf {
   detailFrom(group, merged) {
     group.updateMatrixWorld(true);
     group.traverse((o) => {
-      if (!o.isMesh || o.isInstancedMesh || merged.has(o) || o.userData.noCull || o.userData.bt) return;
+      if (!o.isMesh || o.isInstancedMesh || merged.has(o) || o.userData.noCull || this.batch.taken.has(o)) return;
       const m = Array.isArray(o.material) ? o.material[0] : o.material;
       if (!m || m.fog === false || m.depthTest === false || o.renderOrder < 0) return; // (sky things live a long way off on purpose)
       const geo = o.geometry; if (!geo.boundingSphere) geo.computeBoundingSphere();
@@ -62,7 +62,7 @@ export class Perf {
       const r = (geo.boundingSphere.radius + geo.boundingSphere.center.length()) * sc;
       if (!(r > 0) || r > 12) return; // (big things are seen from anywhere)
       const far = THREE.MathUtils.clamp(r * 140, 150, 1200);
-      this.detail.push({ o, far2: far * far, mask: o.layers.mask, off: false });
+      this.detail.push({ o, far2: far * far, off: false });
     });
   }
 
@@ -157,8 +157,8 @@ export class Perf {
     for (let i = 0; i < n; i++) {
       const k = D[this.at++ % D.length], e = k.o.matrixWorld.elements, dx = e[12] - cam.x, dy = e[13] - cam.y, dz = e[14] - cam.z;
       const off = dx * dx + dy * dy + dz * dz > k.far2 * (k.off ? 0.92 : 1); // (a little slack, so one on the line doesn't flicker)
-      if (k.o.userData.bt) continue; // (taken into a batch since)
-      if (off !== k.off) { k.off = off; k.o.layers.mask = off ? 0 : k.mask; }
+      if (this.batch.taken.has(k.o)) continue; // (taken into a batch since)
+      if (off !== k.off) { k.off = off; if (off) hide(k.o); else show(k.o); }
     }
     // whatever is hidden at the top of the scene (people, cars and props far away, the ship over the horizon,
     // rooms under the ground) is not walked at all

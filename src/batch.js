@@ -7,6 +7,14 @@ import * as THREE from 'three';
 // Anything with a picture on it, glass, or a glow is left to draw the ordinary way.
 
 const PROTO_OBC = THREE.Material.prototype.onBeforeCompile;
+
+// How an object is kept from drawing while the game goes on treating it as there. Not .visible (the game owns
+// that), and not by clearing its layer mask either: a copy made of the object would be cleared too, and a copy
+// is how a person becomes a ragdoll, so the body vanished. The object is given a set of layers that answers
+// "no" to every camera but still holds the real mask, which is all a copy takes from it.
+class Hidden extends THREE.Layers { test() { return false; } }
+export function hide(o) { if (o.layers instanceof Hidden) return; const h = new Hidden(); h.mask = o.layers.mask; h.real = o.layers; o.layers = h; }
+export function show(o) { if (o.layers instanceof Hidden) o.layers = o.layers.real; }
 const r2 = (m) => (m.roughness < 0.55 ? 0.4 : 0.85), m2 = (m) => (m.metalness < 0.5 ? 0 : 0.8);
 const lit = (c) => c && (c.r !== 0 || c.g !== 0 || c.b !== 0);
 
@@ -17,7 +25,7 @@ function plain(m) {
 }
 
 function eligible(o) {
-  if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh || o.userData.noBatch || o.userData.bt || o.renderOrder !== 0) return false;
+  if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh || o.userData.noBatch || o.layers instanceof Hidden || o.renderOrder !== 0) return false;
   if (Array.isArray(o.material) || !plain(o.material)) return false;
   const g = o.geometry;
   if (!g?.attributes.position || !g.attributes.normal || g.morphAttributes.position) return false;
@@ -56,6 +64,7 @@ export class Batcher {
     this.scene = scene;
     this.batches = new Map(); // look -> batch
     this.roots = new Map(); // top-level object -> { root, list, on, gone }
+    this.taken = new WeakSet(); // every object drawn through a batch
     this.ok = true;
   }
 
@@ -89,8 +98,8 @@ export class Batcher {
     if (!g.boundingSphere) g.computeBoundingSphere();
     const e = o.matrixWorld.elements, sc = Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
     const r = (g.boundingSphere.radius + g.boundingSphere.center.length()) * sc, far = r > 12 ? Infinity : SMALLFAR(r);
-    const E = { o, B, id, mask: o.layers.mask, vis: false, hex: -1, mat: o.material, m: new Float32Array(16), far2: far * far, dead: false };
-    o.layers.mask = 0; o.userData.bt = true;
+    const E = { o, B, id, vis: false, hex: -1, mat: o.material, m: new Float32Array(16), far2: far * far, dead: false };
+    hide(o); this.taken.add(o);
     let R = this.roots.get(root);
     if (!R) this.roots.set(root, R = { root, list: [], on: false, gone: 0 });
     R.list.push(E);
@@ -98,7 +107,7 @@ export class Batcher {
 
   drop(E) {
     if (E.dead) return;
-    E.dead = true; E.o.layers.mask = E.mask; E.o.userData.bt = false; E.o.userData.noBatch = true; // (it changed its nature once: leave it alone from now on)
+    E.dead = true; show(E.o); this.taken.delete(E.o); E.o.userData.noBatch = true; // (it changed its nature once: leave it alone from now on)
     E.B.bm.setVisibleAt(E.id, false); E.B.bm.deleteInstance(E.id); E.B.nInst--;
   }
 
@@ -119,7 +128,7 @@ export class Batcher {
       for (const [root, R] of this.roots) { // whatever has been taken out of the world for good
         if (root.parent === this.scene) { R.gone = 0; continue; }
         if (++R.gone < 3) continue;
-        for (const E of R.list) { if (!E.dead) { E.dead = true; E.o.layers.mask = E.mask; E.o.userData.bt = false; E.B.bm.deleteInstance(E.id); E.B.nInst--; } }
+        for (const E of R.list) { if (!E.dead) { E.dead = true; show(E.o); this.taken.delete(E.o); E.B.bm.deleteInstance(E.id); E.B.nInst--; } }
         this.roots.delete(root);
       }
     } catch (err) { this.fail(err); }
@@ -129,7 +138,7 @@ export class Batcher {
   fail(err) {
     console.warn('batching off:', err);
     this.ok = false;
-    for (const R of this.roots.values()) for (const E of R.list) if (!E.dead) { E.o.layers.mask = E.mask; E.o.userData.bt = false; }
+    for (const R of this.roots.values()) for (const E of R.list) if (!E.dead) { show(E.o); this.taken.delete(E.o); }
     for (const B of this.batches.values()) { B.bm.removeFromParent(); B.bm.dispose(); }
     this.roots.clear(); this.batches.clear();
   }
@@ -153,7 +162,9 @@ export class Batcher {
           if (m !== E.mat) { if (Array.isArray(m) || !plain(m) || lookOf(o) !== E.B.key) { this.drop(E); continue; } E.mat = m; }
           else if (m.transparent || (m.map || null) !== E.B.mat.map || lit(m.emissive) || m.opacity !== 1 || m.visible === false) { this.drop(E); continue; }
           let vis = o.visible, p = o;
-          while (vis && p !== root) { p = p.parent; if (!p) { vis = false; break; } if (!p.visible) vis = false; }
+          let moved = false;
+          while (vis && p !== root) { p = p.parent; if (!p) { vis = false; break; } if (p === this.scene) { moved = true; break; } if (!p.visible) vis = false; }
+          if (moved) { E.dead = true; show(o); this.taken.delete(o); E.B.bm.setVisibleAt(E.id, false); E.B.bm.deleteInstance(E.id); E.B.nInst--; continue; } // (it has been moved to another part of the world: let go, and the next look round takes it in again where it is now)
           const el = o.matrixWorld.elements;
           if (vis && E.far2 !== Infinity) { const dx = el[12] - cam.x, dy = el[13] - cam.y, dz = el[14] - cam.z; if (dx * dx + dy * dy + dz * dz > E.far2) vis = false; }
           if (vis !== E.vis) { E.vis = vis; E.B.bm.setVisibleAt(E.id, vis); }
